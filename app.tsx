@@ -1,7 +1,10 @@
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import {
   definePluginApp,
+  experimental_Icon as Icon,
   experimental_ProviderModelPicker as ModelPicker,
+  experimental_usePluginId,
   experimental_useProviders,
   experimental_useRpcMutation,
   experimental_useRpcQuery,
@@ -12,114 +15,175 @@ import {
 import { contract, type Selection } from "./contract.ts";
 
 const popupId = "reserve-models";
+const menuLabel = "Fallback models";
 const buttonClass = "rounded-md px-2 py-1 text-xs hover:bg-accent focus-visible:outline-2 disabled:opacity-50";
+const anchoredMenus = new Map<string, Set<() => boolean>>();
+type ReserveRow = { id: number; selection: Selection | null };
 
 function OpenMenu() {
-  const composer = useComposer();
+  const { key } = useComposer();
+  return <AnchoredMenu key={key} composerKey={key} />;
+}
+
+function AnchoredMenu({ composerKey }: { composerKey: string }) {
+  const pluginId = experimental_usePluginId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    const show = () => {
+      if (!trigger.current?.getClientRects().length) return false;
+      setOpen(true);
+      return true;
+    };
+    const menus = anchoredMenus.get(composerKey) ?? new Set();
+    menus.add(show);
+    anchoredMenus.set(composerKey, menus);
+    return () => {
+      menus.delete(show);
+      if (!menus.size) anchoredMenus.delete(composerKey);
+    };
+  }, [composerKey]);
+
   return (
-    <button type="button" className={buttonClass} onClick={() => composer.experimental_openPopup(popupId)}>
-      Резервные модели
-    </button>
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
+        ref={trigger}
+        type="button"
+        aria-label={menuLabel}
+        title={menuLabel}
+        className={`${buttonClass} grid size-8 shrink-0 place-items-center p-0 text-muted-foreground hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground`}
+      >
+        <Icon name="Layers" className="size-4" aria-hidden />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          data-bb-plugin-root=""
+          data-bb-plugin={pluginId}
+          aria-label={menuLabel}
+          side="top"
+          align="end"
+          sideOffset={6}
+          collisionPadding={8}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          className="z-50 max-h-[var(--radix-popover-content-available-height)] w-max max-w-[var(--radix-popover-content-available-width)] overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground shadow-md"
+        >
+          <ModelMenu onSaved={() => setOpen(false)} />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 
-function ModelMenu() {
+function ModelMenu({ onSaved }: { onSaved: () => void }) {
   const composer = useComposer();
   if (composer.scope.kind !== "thread") return null;
-  return <ThreadModelMenu key={composer.scope.threadId} {...composer.scope} />;
+  return <ThreadModelMenu key={composer.scope.threadId} {...composer.scope} onSaved={onSaved} />;
 }
 
-function ThreadModelMenu({ threadId, projectId, environmentId }: {
+function ComposerPopup() {
+  const composer = useComposer();
+  return <ModelMenu onSaved={() => { composer.experimental_closePopup(); }} />;
+}
+
+function ThreadModelMenu({ threadId, projectId, environmentId, onSaved }: {
   threadId: string;
   projectId: string;
   environmentId: string | null;
+  onSaved: () => void;
 }) {
   const composer = useComposer();
   const { data, error: loadError } = experimental_useRpcQuery({ contract, method: "get", input: { threadId } });
   const save = experimental_useRpcMutation({ contract, method: "save" });
-  const [draft, setDraft] = useState<(Selection | null)[] | null>(null);
-  const [tab, setTab] = useState(0);
+  const [draft, setDraft] = useState<ReserveRow[] | null>(null);
+  const nextId = useRef(0);
   const [error, setError] = useState<string>();
-  const reserves = draft ?? data?.reserves ?? [];
+  const reserves = draft ?? data?.reserves.map((selection, id) => ({ id, selection })) ?? [];
   const { providerId, model, reasoningLevel, serviceTier } = composer.selection ?? {};
   const primary = providerId && model
     ? { providerId, model, reasoningLevel: reasoningLevel ?? "default", serviceTier }
     : null;
-  const selection = tab === 0 ? primary : reserves[tab - 1] ?? null;
-  const pickerValue = selection ?? primary;
-
-  function onTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const size = reserves.length + 1;
-    const next = { ArrowLeft: (index + size - 1) % size, ArrowRight: (index + 1) % size, Home: 0, End: size - 1 }[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    setTab(next);
-    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-  }
+  const routing = environmentId ? { kind: "environment" as const, environmentId } : { kind: "project" as const, projectId };
 
   async function saveReserves() {
-    const selected = reserves.filter((value): value is Selection => value !== null);
+    const selected = reserves.map((row) => row.selection).filter((value): value is Selection => value !== null);
     setError(undefined);
     try {
       await save.mutate({ threadId, reserves: selected });
-      composer.experimental_closePopup();
+      onSaved();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
   return (
-    <div className="flex w-80 max-w-full flex-col gap-3 p-3">
-      <div className="flex min-w-0 items-center gap-1">
-        <div className="flex gap-1 overflow-x-auto" role="tablist" aria-label="Очередь моделей">
-          {Array.from({ length: reserves.length + 1 }, (_, index) => (
-            <button key={index} type="button" role="tab" tabIndex={tab === index ? 0 : -1}
-              aria-selected={tab === index} aria-label={index === 0 ? "1. Основная модель" : `${index + 1}. Резервная модель`}
-              className={`${buttonClass} ${tab === index ? "bg-accent font-semibold" : "text-muted-foreground"}`}
-              onKeyDown={(event) => onTabKey(event, index)}
-              onClick={() => setTab(index)}>
-              {index + 1}
-            </button>
-          ))}
-        </div>
-        <button type="button" aria-label="Добавить резервную модель" className={buttonClass}
-          disabled={!data || save.isPending} onClick={() => {
-            setDraft([...reserves, null]);
-            setTab(reserves.length + 1);
-          }}>+</button>
+    <div className="flex max-w-full flex-col gap-3 p-3">
+      <div className="flex flex-col gap-1.5 pr-10">
+        <span className="text-xs font-medium text-muted-foreground">Primary model</span>
+        {primary ? (
+          <ModelPicker
+            value={primary}
+            className="w-full justify-start text-left [&>svg:last-child]:ml-auto"
+            allowProviderChange={false}
+            routing={routing}
+            onChange={(value) => {
+              void composer.setSelection(value).catch((cause: unknown) => setError(String(cause)));
+            }}
+          />
+        ) : <span className="text-xs text-muted-foreground">Loading model…</span>}
       </div>
       {loadError && !data ? <p role="alert">{loadError.message}</p> : (
-        <div role="tabpanel" aria-label={tab === 0 ? "Основная модель" : `Резервная модель ${tab + 1}`}
-          className="flex items-center justify-between gap-2">
-          {pickerValue ? (
-            <ModelPicker
-              key={tab}
-              value={pickerValue}
-              mixed={selection === null}
-              allowProviderChange={tab !== 0}
-              routing={environmentId ? { kind: "environment", environmentId } : { kind: "project", projectId }}
-              onChange={(value) => {
-                if (tab === 0) {
-                  void composer.setSelection(value).catch((cause: unknown) => setError(String(cause)));
-                } else {
-                  setDraft(reserves.map((reserve, index) => index === tab - 1 ? value : reserve));
-                }
-              }}
-            />
-          ) : <span className="text-xs text-muted-foreground">Загрузка модели…</span>}
-          {tab > 0 && (
-            <button type="button" className={buttonClass} disabled={save.isPending} onClick={() => {
-              setDraft(reserves.filter((_, index) => index !== tab - 1));
-              setTab(tab - 1);
-            }}>Удалить</button>
-          )}
+        <div className="flex flex-col gap-2">
+          {reserves.map(({ id, selection }, index) => (
+            <div key={id} className="flex flex-col gap-1.5 border-t border-border pt-2">
+              <span className="text-xs font-medium text-muted-foreground">Fallback model {index + 1}</span>
+              <div className="flex items-center gap-2">
+                {selection || primary ? (
+                  <ModelPicker
+                    value={selection ?? primary!}
+                    className="min-w-0 flex-1 justify-start text-left [&>svg:last-child]:ml-auto"
+                    mixed={selection === null}
+                    routing={routing}
+                    onChange={(value) => {
+                      setDraft((current) => (current ?? reserves).map((row) =>
+                        row.id === id ? { ...row, selection: value } : row));
+                    }}
+                  />
+                ) : <span className="flex-1 text-xs text-muted-foreground">Loading model…</span>}
+                <button
+                  type="button"
+                  aria-label={`Remove fallback model ${index + 1}`}
+                  title="Remove"
+                  className={`${buttonClass} grid size-8 shrink-0 place-items-center p-0 text-muted-foreground hover:text-foreground`}
+                  disabled={save.isPending}
+                  onClick={() => {
+                    setDraft((current) => (current ?? reserves).filter((row) => row.id !== id));
+                  }}
+                >
+                  <Icon name="X" className="size-4" aria-hidden />
+                </button>
+              </div>
+            </div>
+          ))}
+          <button type="button"
+            className={`${buttonClass} flex items-center justify-center gap-1.5 border border-dashed border-border`}
+            disabled={!data || !primary || save.isPending} onClick={() => {
+              nextId.current = Math.max(nextId.current, ...reserves.map((row) => row.id + 1));
+              const id = nextId.current++;
+              setDraft((current) => [...(current ?? reserves), { id, selection: null }]);
+            }}>
+            <Icon name="Plus" className="size-3.5" aria-hidden />
+            Add model
+          </button>
         </div>
       )}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       {draft && (
         <button type="button" className={`${buttonClass} self-end bg-accent`}
-          disabled={save.isPending || draft.some((value) => value === null)}
-          onClick={() => void saveReserves()}>Сохранить</button>
+          disabled={save.isPending || draft.some((row) => row.selection === null)}
+          onClick={() => void saveReserves()}>Save</button>
       )}
     </div>
   );
@@ -137,12 +201,12 @@ function StatusSummary({ threadId, onToggle, isExpanded, toggleRef }: Experiment
     <button type="button" ref={toggleRef} onClick={onToggle} aria-expanded={isExpanded}
       className={`${buttonClass} min-w-0 text-left`}>
       <span className="block truncate" title={notice.reason}>
-        {notice.failedProvider} · {notice.failedModel} недоступна. Причина: {notice.reason}
+        {notice.failedProvider} · {notice.failedModel} is unavailable: {notice.reason}
       </span>
       <span className="block truncate">
         {notice.next
-          ? `Переключение на ${notice.next.providerId} · ${notice.next.model}`
-          : "Доступные резервные модели закончились."}
+          ? `Switching to ${notice.next.providerId} · ${notice.next.model}`
+          : "No fallback models left."}
       </span>
     </button>
   );
@@ -158,15 +222,15 @@ function StatusDetails({ threadId }: ExperimentalThreadContextSegmentProps) {
     <div className="flex max-h-64 flex-col gap-2 overflow-y-auto p-2 text-xs" aria-live="polite">
       {status?.notices.map((notice) => (
         <div className="rounded-md border p-2" key={notice.id}>
-          <p>Провайдер {name(notice.failedProvider)}, модель {notice.failedModel} недоступна. Причина: {notice.reason}</p>
+          <p>{name(notice.failedProvider)} · {notice.failedModel} is unavailable: {notice.reason}</p>
           {notice.next
-            ? <p>Переключение на {name(notice.next.providerId)}, {notice.next.model}.</p>
-            : <p>Доступные резервные модели закончились.</p>}
-          {notice.launchError && <p>Ошибка запуска: {notice.launchError}</p>}
-          {notice.continuationId === threadId && <p>Работа продолжена в этом треде.</p>}
+            ? <p>Switching to {name(notice.next.providerId)} · {notice.next.model}.</p>
+            : <p>No fallback models left.</p>}
+          {notice.launchError && <p>Launch failed: {notice.launchError}</p>}
+          {notice.continuationId === threadId && <p>Work continued in this thread.</p>}
           {notice.continuationId && notice.continuationId !== threadId && (
             <a className="underline" href={navigate.experimental_threadHref(notice.continuationId)}>
-              Открыть продолжение
+              Open continuation
             </a>
           )}
         </div>
@@ -181,13 +245,18 @@ export default definePluginApp((app) => {
     scopes: ["thread"],
     actions: [{ id: "configure", component: OpenMenu }],
     plusMenu: [{
-      id: "reserve-models", label: "Резервные модели",
-      run: ({ composer }) => { composer.experimental_openPopup(popupId); },
+      id: "reserve-models", label: menuLabel,
+      run: ({ composer }) => {
+        const menus = anchoredMenus.get(composer.key);
+        // The same draft can be visible in several panes; don't open a different pane's menu.
+        if (menus?.size === 1 && [...menus][0]?.()) return;
+        composer.experimental_openPopup(popupId);
+      },
     }],
-    experimental_popups: [{ id: popupId, label: "Резервные модели", component: ModelMenu }],
+    experimental_popups: [{ id: popupId, label: menuLabel, component: ComposerPopup }],
   });
   app.slots.experimental_threadContextSegment({
-    id: "handoffs", title: "Переключения моделей", group: "reserve-provider",
+    id: "handoffs", title: "Model switches", group: "reserve-provider",
     useVisible: ({ threadId }) => Boolean(useStatus(threadId)?.notices.length),
     summary: StatusSummary,
     details: StatusDetails,

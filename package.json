@@ -10,19 +10,20 @@
     "bbPluginSdk": ">=0.6.255"
   },
   "bb": {
-    "name": "Резервные провайдеры",
-    "description": "Продолжает работу с резервной моделью при сбое провайдера.",
+    "name": "Fallback Models",
+    "description": "Continues work with a fallback model when a provider fails.",
     "branding": {
-      "icon": "Repeat"
+      "icon": "Layers"
     },
     "server": "./server.ts",
     "app": "./app.tsx"
   },
   "dependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.255",
+    "@radix-ui/react-popover": "^1.3.2",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",

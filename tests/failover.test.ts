@@ -95,10 +95,15 @@ function fixture(options: { builtInRetry?: boolean; rejectProvider?: string; man
       threadId: "thr_root", requestId: currentId, turnId: null, errorInfo: { category: "rate-limit" },
       inputAccepted, originPluginId, attemptNumber: 1,
     }),
-    failLocalSend() {
+    failLocalSend({ legacyMarker = false } = {}) {
       currentId = "r2";
       model = sends[0].model;
       currentInput = sends[0].input;
+      if (legacyMarker) {
+        const [marker, ...rest] = currentInput as [typeof text, ...unknown[]];
+        assert.match(marker.text, /^BB fallback attempt \d+\./);
+        currentInput = [{ ...marker, text: marker.text.replace(/^BB fallback attempt (\d+)/, "Резервная попытка BB $1") }, ...rest];
+      }
       originPluginId = "reserve-provider";
       setRequest();
       return this.fail();
@@ -121,6 +126,18 @@ test("continue with another model in the same thread, then hand off with the ori
   assert.equal(app.sends.length, 1);
   assert.equal(app.launches[0].providerId, "other");
   assert.deepEqual(app.launches[0].environment, { type: "reuse", environmentId: "env" });
+  assert.deepEqual((app.launches[0].input as unknown[]).slice(-2), [text, attachment]);
+});
+
+test("recover the original request when an existing Russian fallback attempt fails", async (t) => {
+  const app = fixture();
+  t.after(app.close);
+  await app.save([reserve("primary", "second"), reserve("other", "third")]);
+  await app.fail(true);
+  await app.failLocalSend({ legacyMarker: true });
+
+  assert.equal(app.sends.length, 1);
+  assert.equal(app.launches[0].providerId, "other");
   assert.deepEqual((app.launches[0].input as unknown[]).slice(-2), [text, attachment]);
 });
 

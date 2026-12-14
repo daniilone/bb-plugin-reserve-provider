@@ -33,6 +33,8 @@ const managedTargetSchema = z.object({ id: z.string() });
 
 const storedChain = z.object({ reserves: chainSchema });
 const nonProviderFailures = new Set(["policy", "sandbox", "active-turn-not-steerable", "thread-rollback-failed"]);
+const localHandoffMarker = /^BB fallback attempt (\d+)\./;
+const legacyLocalHandoffMarker = /^Резервная попытка BB (\d+)\./;
 
 export default function plugin(bb: BbPluginApi) {
   const db = bb.storage.database();
@@ -79,7 +81,7 @@ export default function plugin(bb: BbPluginApi) {
     },
     async save({ threadId, reserves }) {
       const thread = await bb.sdk.threads.get({ threadId });
-      if (thread.deletedAt !== null) throw new Error("Тред удалён");
+      if (thread.deletedAt !== null) throw new Error("Thread has been deleted");
       saveChain.run(threadId, JSON.stringify(reserves));
       bb.rpc.experimental_invalidate([threadTag(threadId)]);
       return reserves;
@@ -197,7 +199,7 @@ export default function plugin(bb: BbPluginApi) {
       if (current.data.originPluginId !== bb.pluginId) return;
       for (const block of current.data.input) {
         if (block.type !== "text" || block.visibility !== "agent-only") continue;
-        const id = /^Резервная попытка BB (\d+)\./.exec(block.text)?.[1];
+        const id = (localHandoffMarker.exec(block.text) ?? legacyLocalHandoffMarker.exec(block.text))?.[1];
         if (id) return getRemaining.get(id, threadId) as { request_id: string; remaining: string } | undefined;
       }
     }
@@ -218,7 +220,7 @@ export default function plugin(bb: BbPluginApi) {
     const execution = request.data.execution;
     const failed = {
       providerId: original.providerId,
-      model: execution?.model ?? (await bb.sdk.threads.defaultExecutionOptions({ threadId }))?.model ?? "по умолчанию",
+      model: execution?.model ?? (await bb.sdk.threads.defaultExecutionOptions({ threadId }))?.model ?? "default",
       reasoningLevel: execution?.reasoningLevel ?? "default",
       serviceTier: execution?.serviceTier,
     };
@@ -272,7 +274,7 @@ export default function plugin(bb: BbPluginApi) {
         const permissionMode = execution?.permissionMode ??
           (await bb.sdk.threads.defaultExecutionOptions({ threadId }))?.permissionMode;
         if (permissionMode === "readonly") {
-          throw new Error("BB не поддерживает создание резервного треда в режиме «Только чтение»");
+          throw new Error("BB does not support starting a fallback in read-only mode");
         }
         const mode = permissionMode === "workspace-write" ? "accept-edits" : permissionMode ?? "accept-edits";
         if (next.providerId === thread.providerId) {
@@ -285,7 +287,7 @@ export default function plugin(bb: BbPluginApi) {
             input: [
               {
                 type: "text", visibility: "agent-only", mentions: [],
-                text: `Резервная попытка BB ${row.lastInsertRowid}. Продолжи прерванную работу.`,
+                text: `BB fallback attempt ${row.lastInsertRowid}. Continue the interrupted work.`,
               },
               ...(!inputAccepted
                 ? (localAttempt ? request.data.input.slice(1) : taskRequest.data.input)
@@ -310,7 +312,7 @@ export default function plugin(bb: BbPluginApi) {
             ...next,
             parentThreadId: threadId,
             parentNotifications: "off",
-            title: `Продолжение: ${thread.title ?? thread.titleFallback ?? next.model}`.slice(0, 200),
+            title: `Continuation: ${thread.title ?? thread.titleFallback ?? next.model}`.slice(0, 200),
             pluginMetadata: { reserves: remaining },
             permissionMode: mode,
             input,

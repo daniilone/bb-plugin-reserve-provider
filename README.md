@@ -1,29 +1,29 @@
-# Резервные провайдеры для BB IDE
+# Fallback Models for BB IDE
 
-Плагин сохраняет для каждого треда упорядоченную очередь резервных моделей и автоматически продолжает прерванный запрос, когда BB сообщает о сбое.
+The plugin stores an ordered list of fallback models for each thread and automatically continues an interrupted request when BB reports a failure.
 
-## Использование
+## Usage
 
-1. Откройте тред и нажмите **Резервные модели** рядом с полем ввода. Этот пункт также доступен в меню **+** редактора.
-2. Вкладка **1** показывает основную модель треда. Нажмите **+**, чтобы добавить вкладку, и выберите провайдера, модель и параметры в штатном селекторе BB.
-3. Нажмите **Сохранить**. Резервы используются в порядке вкладок. У плагина нет отдельного ограничения на их количество.
+1. Open a thread and click the stacked-layers icon next to the composer to open **Fallback models**. The same action is available in the composer's **+** menu.
+2. The primary model is listed first. Click **Add model** to append a fallback, then select its provider, model, and options in BB's model picker.
+3. Click **Save**. Fallbacks are tried in list order. The plugin does not impose a separate limit on their number.
 
-При отказе модели плагин показывает над полем ввода причину и выбранный резерв. Смена модели у того же провайдера продолжает работу в текущем треде. Для другого провайдера BB 0.52 создаёт связанный тред. Плагин запускает его автоматически и показывает в исходном треде ссылку **Открыть продолжение**. Связанный тред получает исходный запрос с вложениями, выдержку из истории и оставшиеся резервы. При наличии рабочего окружения тред продолжает работу в том же окружении. Полную историю можно открыть в исходном треде.
+When a model fails, the plugin shows the reason and the selected fallback above the composer. If the fallback uses the same provider, work continues in the current thread. If it uses a different provider, the plugin starts a linked thread and shows an **Open continuation** link in the original thread. The linked thread receives the original request and attachments, recent history, and remaining fallbacks. If the original thread has a working environment, the continuation uses it too. The full history is available in the original thread.
 
-Вкладки находятся в меню плагина. SDK BB 0.52 предоставляет готовый селектор моделей и отдельное меню расширения рядом с полем ввода. Провайдер существующего треда закреплён за тредом.
+The plugin uses BB's model picker. The primary model stays on the thread's current provider.
 
-Плагин обрабатывает сбои, которые BB регистрирует как ошибку запроса. Если встроенный **Provider Retry** уже запланировал повтор этой попытки, плагин даёт ему завершиться и применяет резерв к следующему сбою, для которого повтор не запланирован. Чтобы резерв применялся сразу к таким ошибкам, можно выключить **Provider Retry** в настройках BB. Ручная остановка и ошибки политики или песочницы не запускают резерв. Режим «Только чтение» сохраняет исходное ограничение и останавливает переход, поскольку SDK не может передать этот режим при запуске.
+The plugin handles failures that BB records as request errors. If **Provider Retry** has already scheduled a retry, the plugin lets it finish and applies a fallback on the next failure with no retry scheduled. To use fallbacks immediately for those errors, disable **Provider Retry** in BB settings. Manual stops and policy or sandbox errors do not trigger fallbacks. In read-only mode, the plugin preserves the restriction and stops the handoff because the SDK cannot pass that mode when launching it.
 
-## Установка из исходников
+## Install from source
 
-Требуется BB 0.52 с Plugin SDK 0.6.255 или совместимой версией.
+Requires BB 0.52 with Plugin SDK 0.6.255 or a compatible version.
 
 ```sh
 npm ci
 bb plugin install .
 ```
 
-Проверки для разработки
+Development checks:
 
 ```sh
 npm run typecheck

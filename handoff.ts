@@ -6,6 +6,7 @@ type ThreadEventRow = Awaited<ReturnType<Threads["events"]["list"]>>[number];
 type PromptInput = NonNullable<Parameters<Threads["spawn"]>[0]["input"]>[number];
 
 const CONTEXT_LENGTH = 32_000;
+const HANDOFF_PREFIX = "Continue the interrupted work from thread ";
 
 export function sameRoute(a: Selection, b: Selection): boolean {
   return a.providerId === b.providerId && a.model === b.model &&
@@ -27,7 +28,7 @@ export function failureReason(
       return event.data.error.message.slice(0, 1000);
     }
   }
-  return category ?? "BB не получил подробностей об ошибке";
+  return category ?? "BB did not receive any error details";
 }
 
 export function handoffInput(
@@ -51,12 +52,12 @@ export function handoffInput(
         !event.data.retryOfRequestId && event.data.requestId !== originalId) {
       const text = event.data.input
         .flatMap((block) => block.type === "text" && block.visibility !== "agent-only" ? [block.text] : []).join("\n");
-      if (text) entry = `Запрос: ${text}`;
+      if (text) entry = `Request: ${text}`;
     }
     if (event.type === "item/completed" && !event.data.item.parentToolCallId) {
       const item = event.data.item;
-      if (item.type === "agentMessage") entry = `Ассистент: ${item.text}`;
-      if (item.type === "fileChange") entry = `Изменения файлов: ${item.changes.map((change) => change.path).join(", ")}`;
+      if (item.type === "agentMessage") entry = `Assistant: ${item.text}`;
+      if (item.type === "fileChange") entry = `File changes: ${item.changes.map((change) => change.path).join(", ")}`;
     }
     if (entry) {
       history.push(entry.slice(0, remaining));
@@ -65,21 +66,22 @@ export function handoffInput(
   }
 
   const instructions = [
-    `Продолжи прерванную работу из треда ${sourceId}. Причина сбоя: ${reason}`,
+    `${HANDOFF_PREFIX}${sourceId}. Failure reason: ${reason}`,
     inputAccepted
-      ? "Предыдущий агент успел принять запрос. Проверь состояние рабочего каталога и продолжи с места сбоя, учитывая уже выполненные действия."
-      : "Предыдущий провайдер не принял запрос. Выполни исходный запрос ниже с учётом истории.",
-    "История ниже приведена для контекста. При необходимости прочитай исходный тред через bb thread log.",
+      ? "The previous agent accepted the request. Check the working directory and pick up where it left off, accounting for work already completed."
+      : "The previous provider did not accept the request. Complete the original request below using the history as context.",
+    "The history below is for context. If needed, read the original thread with bb thread log.",
     ...history.reverse(),
   ].join("\n\n");
 
-  const carried = input.filter((block) => block.visibility !== "agent-only" ||
-    block.type !== "text" || !block.text.startsWith("Продолжи прерванную работу из треда "));
-  const earlierHandoff = input.find((block) => block.type === "text" &&
-    block.visibility === "agent-only" && block.text.startsWith("Продолжи прерванную работу из треда "));
+  const isHandoff = (block: PromptInput): block is Extract<PromptInput, { type: "text" }> =>
+    block.type === "text" && block.visibility === "agent-only" &&
+    (block.text.startsWith(HANDOFF_PREFIX) || block.text.startsWith("Продолжи прерванную работу из треда "));
+  const carried = input.filter((block) => !isHandoff(block));
+  const earlierHandoff = input.find(isHandoff);
   return [
     { type: "text", text: instructions, mentions: [], visibility: "agent-only" },
-    ...(earlierHandoff?.type === "text"
+    ...(earlierHandoff
       ? [{ ...earlierHandoff, text: earlierHandoff.text.slice(0, CONTEXT_LENGTH) }]
       : []),
     ...carried,
